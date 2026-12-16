@@ -1,16 +1,26 @@
 import AppKit
 
-/// The brain: owns the floating window, runs the state machine, movement and
-/// cursor reactions each tick.
+/// The brain: owns the floating window, runs the state machine, physics (walking, falling,
+/// jumping, riding windows) and cursor reactions each tick.
 final class PetController: NSObject {
     // Timing and movement. Speeds are per second, so they don't depend on the tick rate.
     private let tickInterval: TimeInterval = 1.0 / 20
     private let walkSpeed: CGFloat = 30        // points per second
     private let runSpeed: CGFloat = 60         // chasing: 2x walk
-    private let fallSpeed: CGFloat = 250       // points per second when dropped
     private let walkFPS = 10.0                 // animation frames per second
     private let runFPS = 20.0                  // 2x walk, so legs keep pace with the 2x speed
     private let stillFPS = 10.0 / 3            // idle, sleep, happy
+
+    // Physics and windows.
+    private let gravity: CGFloat = 2500        // points per second², so falls speed up
+    private let maxFallSpeed: CGFloat = 1800
+    private let scanInterval: TimeInterval = 0.5   // window positions are read this often, never every tick
+    private let crouchTime: TimeInterval = 0.25
+    private let maxJumpHeight: CGFloat = 250
+    private let maxJumpDistance: CGFloat = 200     // sideways
+    private let jumpApexAbove: CGFloat = 30        // arc peaks this far above the target edge
+    private let jumpChancePerSecond = 0.15
+    private let hopOffSpeed = CGVector(dx: 60, dy: 250)   // little hop when jumping down off an edge
 
     // Cursor reactions. Distances are in points.
     private let lookRadius: CGFloat = 300      // idle: turn to face the cursor
@@ -40,6 +50,12 @@ final class PetController: NSObject {
     private var walkAfterIdle = false           // just woken up: idle briefly, then walk
     private var lastMouse = NSEvent.mouseLocation
 
+    private var platforms: [Platform] = []      // from the last window scan
+    private var standingOn: Platform?           // nil = bottom of the screen
+    private var airborne = false
+    private var velocity = CGVector.zero        // only used while airborne
+    private var jumpTarget: NSPoint?            // where a planned jump should land (his centre x, edge y)
+
     private var petSize: CGFloat { CGFloat(settings.size.rawValue) }
 
     init(sprites: Sprites, settings: Settings, barker: Barker, menu: NSMenu) {
@@ -64,15 +80,17 @@ final class PetController: NSObject {
 
         view.onClick = { [weak self] in self?.petted() }
         view.onDragStart = { [weak self] in self?.dragging = true }
-        view.onDragEnd = { [weak self] in self?.dragging = false }
+        view.onDragEnd = { [weak self] in self?.dropped() }
         view.menu = menu
 
         panel.contentView = view
         applySettings()
 
-        let timer = Timer(timeInterval: tickInterval, target: self,
-                          selector: #selector(tick), userInfo: nil, repeats: true)
-        RunLoop.main.add(timer, forMode: .common)
+        for (interval, action) in [(tickInterval, #selector(tick)), (scanInterval, #selector(scanWindows))] {
+            let timer = Timer(timeInterval: interval, target: self, selector: action, userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        scanWindows()
         draw()
     }
 
@@ -86,8 +104,8 @@ final class PetController: NSObject {
         // Resize around the bottom-left corner so he stays on his floor, then keep him on screen.
         var frame = panel.frame
         frame.size = NSSize(width: petSize, height: petSize)
-        let screen = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? frame
-        frame.origin.x = min(max(frame.origin.x, screen.minX), screen.maxX - petSize)
+        let area = screenArea
+        frame.origin.x = min(max(frame.origin.x, area.minX), area.maxX - petSize)
         panel.setFrame(frame, display: true)
     }
 
@@ -97,31 +115,151 @@ final class PetController: NSObject {
         if !dragging { move(dt) }
         if settings.isPaused { return }            // frozen: no walking, no new moods, no animation
         modeElapsed += dt
-        if !dragging {
+        if !dragging && !airborne {
             reactToCursor(dt)
+            maybeJumpUp(dt)
             modeTimeLeft -= dt
             if modeTimeLeft <= 0 { modeEnded() }
         }
         draw()
     }
 
-    private var floor: NSRect {
-        panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+    // MARK: Screen, windows and floor
+
+    /// The usable part (no menu bar, no Dock) of the screen he is currently on.
+    private var screenArea: NSRect {
+        let centre = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(centre) } ?? panel.screen ?? NSScreen.main
+        return screen?.visibleFrame ?? .zero
     }
 
-    private func move(_ dt: TimeInterval) {
-        let floor = self.floor
-        var o = panel.frame.origin
-        // "Gravity": after being dropped, fall back to the bottom of the screen (top of the Dock).
-        // This still runs when paused, so a dropped dog never hangs in mid-air.
-        o.y = o.y > floor.minY ? max(floor.minY, o.y - fallSpeed * dt) : floor.minY
-
-        if mode == .walk && !settings.isPaused && o.y == floor.minY {
-            o.x += (facingRight ? 1 : -1) * (chasing ? runSpeed : walkSpeed) * dt
-            if o.x <= floor.minX { o.x = floor.minX; facingRight = true }                       // left edge: turn
-            if o.x + petSize >= floor.maxX { o.x = floor.maxX - petSize; facingRight = false }  // right edge: turn
+    /// Every ~0.5 s: re-read window positions. If the window he stands on moved, he moves with it.
+    @objc private func scanWindows() {
+        guard settings.isVisible else { return }
+        let fresh = settings.walkOnWindows ? WindowScanner.scan() : []
+        if let old = standingOn, !airborne, !dragging,
+           let now = fresh.first(where: { $0.windowID == old.windowID }) {
+            let dx = now.windowFrame.minX - old.windowFrame.minX
+            let dy = now.windowFrame.maxY - old.windowFrame.maxY
+            if dx != 0 || dy != 0 {   // riding: follow the dragged window
+                var o = panel.frame.origin
+                o.x += dx
+                o.y += dy
+                panel.setFrameOrigin(o)
+            }
         }
+        platforms = fresh
+    }
+
+    /// His floor: the highest visible window edge under his centre that is at or below his feet;
+    /// otherwise the bottom of the screen (top of the Dock).
+    private func floorUnder(x: CGFloat, feetY: CGFloat) -> (y: CGFloat, platform: Platform?) {
+        let area = screenArea
+        var best: (y: CGFloat, platform: Platform?) = (area.minY, nil)
+        for p in platforms where p.contains(x: x) && p.y <= feetY + 1 && p.y > best.y
+            && p.y + petSize <= area.maxY {   // not so high that he'd poke into the menu bar
+            best = (p.y, p)
+        }
+        return best
+    }
+
+    // MARK: Physics
+
+    private func move(_ dt: TimeInterval) {
+        var o = panel.frame.origin
+        let floor = floorUnder(x: o.x + petSize / 2, feetY: o.y)
+
+        if airborne || o.y > floor.y + 0.5 {
+            // In the air: gravity speeds him up as he falls. Runs even when paused,
+            // so he never hangs in mid-air.
+            airborne = true
+            standingOn = nil
+            velocity.dy = max(velocity.dy - gravity * dt, -maxFallSpeed)
+            o.x += velocity.dx * dt
+            o.y += velocity.dy * dt
+            if velocity.dy <= 0 && o.y <= floor.y {
+                o.y = floor.y
+                landed(on: floor.platform)
+            }
+        } else {
+            o.y = floor.y
+            standingOn = floor.platform
+            if mode == .walk && !settings.isPaused { o.x = walk(from: o.x, on: floor.platform, dt) }
+        }
+
+        let area = screenArea
+        o.x = min(max(o.x, area.minX), area.maxX - petSize)
         if o != panel.frame.origin { panel.setFrameOrigin(o) }
+    }
+
+    /// One step of walking. At the end of a window edge he turns around or jumps down.
+    private func walk(from x: CGFloat, on platform: Platform?, _ dt: TimeInterval) -> CGFloat {
+        let direction: CGFloat = facingRight ? 1 : -1
+        var next = x + direction * (chasing ? runSpeed : walkSpeed) * dt
+
+        if let p = platform, !p.contains(x: next + petSize / 2) {
+            if chasing || Bool.random() {
+                // jump down (a chase always goes over the edge)
+                velocity = CGVector(dx: direction * hopOffSpeed.dx, dy: hopOffSpeed.dy)
+                airborne = true
+            } else {
+                facingRight.toggle()
+                next = x
+            }
+        }
+
+        let area = screenArea
+        if next <= area.minX { next = area.minX; facingRight = true }                        // screen edge: turn
+        if next + petSize >= area.maxX { next = area.maxX - petSize; facingRight = false }
+        return next
+    }
+
+    private func landed(on platform: Platform?) {
+        airborne = false
+        velocity = .zero
+        standingOn = platform
+        if mode == .jump { setMode(.walk, seconds: Double.random(in: 2...5)) }   // finished a jump
+    }
+
+    /// Released after being dragged: let go of any speed and fall from here.
+    private func dropped() {
+        dragging = false
+        velocity = .zero
+    }
+
+    /// Sometimes, when a window edge is a little above him and near, crouch to jump onto it.
+    private func maybeJumpUp(_ dt: TimeInterval) {
+        guard settings.walkOnWindows, !chasing, mode == .walk || mode == .idle,
+              Double.random(in: 0..<1) < jumpChancePerSecond * dt else { return }
+        let feet = panel.frame.minY
+        let centre = panel.frame.midX
+        let margin = petSize / 2 + 10            // land with his whole body on the edge
+        let area = screenArea
+        let targets: [NSPoint] = platforms.compactMap { p in
+            let rise = p.y - feet
+            guard rise > 20, rise <= maxJumpHeight, p.width >= 2 * margin,
+                  p.y + petSize <= area.maxY else { return nil }
+            let x = min(max(centre, p.minX + margin), p.maxX - margin)
+            return abs(x - centre) <= maxJumpDistance ? NSPoint(x: x, y: p.y) : nil
+        }
+        guard let target = targets.randomElement() else { return }
+        jumpTarget = target
+        if target.x != centre { facingRight = target.x > centre }
+        setMode(.jump, seconds: crouchTime)       // crouch first; launch() when it ends
+    }
+
+    /// Leaves the crouch in an arc that peaks above the target edge and comes down onto it.
+    private func launch() {
+        guard let target = jumpTarget else { setMode(.idle, seconds: 1); return }
+        jumpTarget = nil
+        let rise = target.y - panel.frame.minY
+        let apex = max(rise, 0) + jumpApexAbove
+        let up = sqrt(2 * gravity * apex)
+        let flightTime = up / gravity + sqrt(2 * (apex - rise) / gravity)   // up to the peak, then down to the edge
+        velocity = CGVector(dx: (target.x - panel.frame.midX) / flightTime, dy: up)
+        airborne = true
+        standingOn = nil
+        modeTimeLeft = .infinity                  // stays .jump until he lands
     }
 
     // MARK: Cursor reactions (NSEvent.mouseLocation needs no permission)
@@ -171,7 +309,7 @@ final class PetController: NSObject {
 
         // Maybe start a chase: cursor at his level on his screen, not too close.
         let onHisScreen = panel.screen?.frame.contains(mouse) ?? false
-        let atHisLevel = mouse.y >= floor.minY && mouse.y <= floor.minY + chaseMaxHeight
+        let atHisLevel = mouse.y >= frame.minY && mouse.y <= frame.minY + chaseMaxHeight
         if settings.followCursor, chaseCooldownLeft == 0, mode == .walk || mode == .idle,
            onHisScreen, atHisLevel, gap > chaseMinGap,
            Double.random(in: 0..<1) < chaseChancePerSecond * dt {
@@ -197,7 +335,9 @@ final class PetController: NSObject {
     }
 
     private func modeEnded() {
-        if walkAfterIdle {
+        if mode == .jump {
+            launch()
+        } else if walkAfterIdle {
             setMode(.walk, seconds: Double.random(in: 3...8))
         } else {
             pickRandomMode()
@@ -228,12 +368,26 @@ final class PetController: NSObject {
         modeElapsed = 0
     }
 
+    // MARK: Drawing
+
     private func draw() {
-        let shown: Mode = dragging ? .idle : mode
-        let frames = sprites.frames(shown, facingRight: facingRight)
-        guard !frames.isEmpty else { return }
-        let fps = shown == .walk ? (chasing ? runFPS : walkFPS) : stillFPS
-        let image = frames[Int(modeElapsed * fps) % frames.count]
-        if view.image !== image { view.image = image }   // only touch the layer when the frame changes
+        let image: CGImage?
+        if dragging {
+            image = frame(.idle, fps: stillFPS)
+        } else if airborne {
+            image = velocity.dy > 0
+                ? sprites.frames(.jump, facingRight: facingRight).last    // rising: stretched out
+                : sprites.frames(.fall, facingRight: facingRight).first   // coming down: legs out, ears up
+        } else if mode == .jump {
+            image = sprites.frames(.jump, facingRight: facingRight).first // crouch
+        } else {
+            image = frame(mode, fps: mode == .walk ? (chasing ? runFPS : walkFPS) : stillFPS)
+        }
+        if let image, view.image !== image { view.image = image }   // only touch the layer when the frame changes
+    }
+
+    private func frame(_ mode: Mode, fps: Double) -> CGImage? {
+        let frames = sprites.frames(mode, facingRight: facingRight)
+        return frames.isEmpty ? nil : frames[Int(modeElapsed * fps) % frames.count]
     }
 }
