@@ -23,7 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             fatalError("No sprite frames found in the app bundle. Build with scripts/build_app.sh.")
         }
         buildMenu()
-        controller = PetController(sprites: sprites, settings: settings, menu: menu)
+        let barker = Barker(folder: Bundle.main.resourceURL?.appendingPathComponent("Sounds"))
+        controller = PetController(sprites: sprites, settings: settings, barker: barker, menu: menu)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "Rolla")
@@ -92,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleFollow() { settings.followCursor.toggle() }    // used from Milestone 3
     @objc private func toggleWindows() { settings.walkOnWindows.toggle() }  // used from Milestone 4
-    @objc private func toggleBark() { settings.barkSound.toggle() }         // used from Milestone 2
+    @objc private func toggleBark() { settings.barkSound.toggle() }
 
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp

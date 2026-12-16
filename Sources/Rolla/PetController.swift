@@ -7,6 +7,7 @@ final class PetController: NSObject {
 
     private let sprites: Sprites
     private let settings: Settings
+    private let barker: Barker
     private let panel: NSPanel
     private let view: PetView
     private var mode: Mode = .walk
@@ -17,9 +18,10 @@ final class PetController: NSObject {
 
     private var petSize: CGFloat { CGFloat(settings.size.rawValue) }
 
-    init(sprites: Sprites, settings: Settings, menu: NSMenu) {
+    init(sprites: Sprites, settings: Settings, barker: Barker, menu: NSMenu) {
         self.sprites = sprites
         self.settings = settings
+        self.barker = barker
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let petSize = CGFloat(settings.size.rawValue)
         let frame = NSRect(x: screen.midX, y: screen.minY, width: petSize, height: petSize)
@@ -36,7 +38,7 @@ final class PetController: NSObject {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
 
-        view.onClick = { [weak self] in self?.setMode(.happy, seconds: 2) }
+        view.onClick = { [weak self] in self?.petted() }
         view.onDragStart = { [weak self] in self?.dragging = true }
         view.onDragEnd = { [weak self] in self?.dragging = false }
         view.menu = menu
@@ -90,6 +92,13 @@ final class PetController: NSObject {
             if o.x + petSize >= floor.maxX { o.x = floor.maxX - petSize; facingRight = false }  // right edge: turn
         }
         panel.setFrameOrigin(o)
+    }
+
+    /// A click (not a drag): bark and look happy for ~2 seconds.
+    private func petted() {
+        if settings.barkSound { barker.bark() }
+        setMode(.happy, seconds: 2)
+        draw()   // show the happy face right away, even when paused
     }
 
     private func pickRandomMode() {

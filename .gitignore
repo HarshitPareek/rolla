@@ -15,3 +15,6 @@ __pycache__/
 
 # Private photos of Rolla (show my house/street)
 reference/
+
+# My real bark recordings (remove this line to publish them)
+Resources/Sounds/bark*
