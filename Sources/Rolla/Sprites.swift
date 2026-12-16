@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-enum Mode: String, CaseIterable { case walk, idle, sleep, happy }
+enum Mode: String, CaseIterable { case walk, idle, sleep, happy, jump, fall }
 
 /// All animation frames, in both directions. The PNGs face right; left = mirrored copy.
 struct Sprites {
