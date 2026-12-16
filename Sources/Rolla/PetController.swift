@@ -4,7 +4,9 @@ import AppKit
 /// jumping, riding windows) and cursor reactions each tick.
 final class PetController: NSObject {
     // Timing and movement. Speeds are per second, so they don't depend on the tick rate.
-    private let tickInterval: TimeInterval = 1.0 / 20
+    // Ticks per second adapt to what he's doing: moving his window is the main CPU cost.
+    private let calmTick: TimeInterval = 1.0 / 10   // walking, resting (same as the prototype)
+    private let fastTick: TimeInterval = 1.0 / 20   // chasing, jumping, falling: smoother motion
     private let walkSpeed: CGFloat = 30        // points per second
     private let runSpeed: CGFloat = 60         // chasing: 2x walk
     private let walkFPS = 10.0                 // animation frames per second
@@ -50,6 +52,8 @@ final class PetController: NSObject {
     private var hoverElapsed: TimeInterval = 0
     private var walkAfterIdle = false           // just woken up: idle briefly, then walk
     private var lastMouse = NSEvent.mouseLocation
+    private var tickTimer: Timer?
+    private var tickInterval: TimeInterval = 0
 
     private var platforms: [Platform] = []      // from the last window scan
     private var ride: (id: CGWindowID, frame: NSRect)?   // window he stands on + its last known frame
@@ -88,10 +92,10 @@ final class PetController: NSObject {
         panel.contentView = view
         applySettings()
 
-        for (interval, action) in [(tickInterval, #selector(tick)), (scanInterval, #selector(scanWindows))] {
-            let timer = Timer(timeInterval: interval, target: self, selector: action, userInfo: nil, repeats: true)
-            RunLoop.main.add(timer, forMode: .common)
-        }
+        scheduleTick(every: calmTick)
+        let scanTimer = Timer(timeInterval: scanInterval, target: self, selector: #selector(scanWindows),
+                              userInfo: nil, repeats: true)
+        RunLoop.main.add(scanTimer, forMode: .common)
         scanWindows()
         draw()
     }
@@ -111,9 +115,20 @@ final class PetController: NSObject {
         panel.setFrame(frame, display: true)
     }
 
+    /// (Re)starts the main timer at a new rate; does nothing if the rate is unchanged.
+    private func scheduleTick(every interval: TimeInterval) {
+        guard interval != tickInterval else { return }
+        tickTimer?.invalidate()
+        tickInterval = interval
+        let timer = Timer(timeInterval: interval, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+    }
+
     @objc private func tick() {
-        guard settings.isVisible else { return }   // hidden: do nothing, saves CPU
         let dt = tickInterval
+        defer { scheduleTick(every: chasing || airborne ? fastTick : calmTick) }
+        guard settings.isVisible else { return }   // hidden: do nothing, saves CPU
         if !dragging { move(dt) }
         if stopRideTracker == nil, ride != nil, !airborne, !dragging, NSEvent.pressedMouseButtons != 0 {
             startRideTracker()                     // a mouse button is down: maybe dragging his window
