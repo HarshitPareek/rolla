@@ -4,7 +4,7 @@
 1. Install Apple's developer tools (gives you Swift):
    `xcode-select --install`
 2. Install Claude Code if you haven't (see https://docs.claude.com → Claude Code).
-3. Optional, to regenerate the art: `pip3 install pillow`
+3. Optional, to regenerate the art: see "Regenerating the art" below.
 
 ## Start
 ```
@@ -26,6 +26,18 @@ claude
 
 ## Optional: his real bark
 Record Rolla barking → put it in `Resources/Sounds/` (instructions in that folder).
+
+## Regenerating the art
+The sprites are drawn by code in `art/make_dog.py` (needs Pillow). Homebrew's Python
+blocks a plain `pip3 install`, so Pillow goes in a project-only virtual environment
+(`.venv/`, ignored by git):
+```
+cd ~/Developer/Rolla
+python3 -m venv .venv                              # one time
+.venv/bin/pip install -r art/requirements.txt      # one time
+.venv/bin/python art/make_dog.py                   # writes Resources/frames/*.png + art/preview_sheet.png
+```
+Delete `.venv/` to remove Pillow completely.
 
 ## Quick commands (once Milestone 1 is done)
 - Build: `./scripts/build_app.sh`
