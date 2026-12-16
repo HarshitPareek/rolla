@@ -9,9 +9,12 @@ final class PetController: NSObject {
     private let fastTick: TimeInterval = 1.0 / 20   // chasing, jumping, falling: smoother motion
     private let walkSpeed: CGFloat = 30        // points per second
     private let runSpeed: CGFloat = 60         // chasing: 2x walk
-    private let walkFPS = 10.0                 // animation frames per second
-    private let runFPS = 20.0                  // 2x walk, so legs keep pace with the 2x speed
-    private let stillFPS = 10.0 / 3            // idle, sleep, happy
+    // How long each animation frame stays on screen, in seconds (one number = same for every frame).
+    private let walkFrameTimes: [TimeInterval] = [0.1]
+    private let runFrameTimes: [TimeInterval] = [0.05]               // 2x walk, legs keep pace with 2x speed
+    private let idleFrameTimes: [TimeInterval] = [1.8, 1.8, 0.2, 0.2] // idle_2 = a quick blink
+    private let sleepFrameTimes: [TimeInterval] = [0.6]               // slow: the "z" drifts up gently
+    private let happyFrameTimes: [TimeInterval] = [0.3]
 
     // Physics and windows.
     private let gravity: CGFloat = 2500        // points per second², so falls speed up
@@ -410,15 +413,23 @@ final class PetController: NSObject {
         }
     }
 
+    /// 11 pm – 6 am local time: he's sleepy.
+    private var isNight: Bool {
+        let hour = Calendar.current.component(.hour, from: Date())
+        return hour >= 23 || hour < 6
+    }
+
+    /// Day: walk 50%, idle 30%, sleep 20% (short naps). Night: walk 20%, idle 20%, sleep 60% (long naps).
     private func pickRandomMode() {
-        switch Int.random(in: 0..<10) {
-        case 0..<5:
+        let night = isNight
+        let roll = Int.random(in: 0..<10)
+        if roll < (night ? 2 : 5) {
             setMode(.walk, seconds: Double.random(in: 3...8))
             if Bool.random() { facingRight.toggle() }
-        case 5..<8:
+        } else if roll < (night ? 4 : 8) {
             setMode(.idle, seconds: Double.random(in: 2...5))
-        default:
-            setMode(.sleep, seconds: Double.random(in: 5...12))
+        } else {
+            setMode(.sleep, seconds: night ? Double.random(in: 20...60) : Double.random(in: 5...12))
         }
     }
 
@@ -439,7 +450,7 @@ final class PetController: NSObject {
     private func draw() {
         let image: CGImage?
         if dragging {
-            image = frame(.idle, fps: stillFPS)
+            image = frame(.idle)
         } else if airborne {
             image = velocity.dy > 0
                 ? sprites.frames(.jump, facingRight: facingRight).last    // rising: stretched out
@@ -447,13 +458,28 @@ final class PetController: NSObject {
         } else if mode == .jump {
             image = sprites.frames(.jump, facingRight: facingRight).first // crouch
         } else {
-            image = frame(mode, fps: mode == .walk ? (chasing ? runFPS : walkFPS) : stillFPS)
+            image = frame(mode)
         }
         if let image, view.image !== image { view.image = image }   // only touch the layer when the frame changes
     }
 
-    private func frame(_ mode: Mode, fps: Double) -> CGImage? {
+    /// The animation frame for `mode` at the current moment, using that mode's frame times.
+    private func frame(_ mode: Mode) -> CGImage? {
         let frames = sprites.frames(mode, facingRight: facingRight)
-        return frames.isEmpty ? nil : frames[Int(modeElapsed * fps) % frames.count]
+        guard !frames.isEmpty else { return nil }
+        let times: [TimeInterval]
+        switch mode {
+        case .walk: times = chasing ? runFrameTimes : walkFrameTimes
+        case .idle: times = idleFrameTimes
+        case .sleep: times = sleepFrameTimes
+        default: times = happyFrameTimes
+        }
+        let durations = frames.indices.map { times[min($0, times.count - 1)] }
+        var t = modeElapsed.truncatingRemainder(dividingBy: durations.reduce(0, +))
+        for (i, d) in durations.enumerated() {
+            if t < d { return frames[i] }
+            t -= d
+        }
+        return frames[frames.count - 1]
     }
 }
