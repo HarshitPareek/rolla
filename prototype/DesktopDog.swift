@@ -231,5 +231,6 @@ final class PetController: NSObject {
 // ===== Start the app =====
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)   // no Dock icon, just the dog
-let controller = PetController(sprites: buildSprites())
+// Top-level code runs on the main thread; tell Swift 6's concurrency checker so.
+let controller = MainActor.assumeIsolated { PetController(sprites: buildSprites()) }
 app.run()
