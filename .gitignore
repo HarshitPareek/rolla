@@ -1,0 +1,17 @@
+# Build output
+build/
+.build/
+*.app
+.swiftpm/
+
+# macOS / Python junk
+.DS_Store
+__pycache__/
+
+# Secrets — never commit
+.env
+*.pem
+*.key
+
+# Private photos of Rolla (show my house/street)
+reference/
