@@ -41,12 +41,5 @@ final class PetView: NSView {
     override func mouseUp(with event: NSEvent) {
         if moved { onDragEnd() } else { onClick() }
     }
-
-    override func rightMouseDown(with event: NSEvent) {
-        let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Quit Rolla",
-                                action: #selector(NSApplication.terminate(_:)),
-                                keyEquivalent: ""))
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
-    }
+    // Right-click: NSView shows `self.menu` automatically (set by PetController).
 }
