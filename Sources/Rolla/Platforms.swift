@@ -11,6 +11,12 @@ struct Platform {
 
     var width: CGFloat { maxX - minX }
     func contains(x: CGFloat) -> Bool { x >= minX && x <= maxX }
+
+    /// The same edge after its window moved by (dx, dy).
+    func offsetBy(dx: CGFloat, dy: CGFloat) -> Platform {
+        Platform(windowID: windowID, windowFrame: windowFrame.offsetBy(dx: dx, dy: dy),
+                 y: y + dy, minX: minX + dx, maxX: maxX + dx)
+    }
 }
 
 enum WindowScanner {
@@ -30,10 +36,29 @@ enum WindowScanner {
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let cg = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                   cg.width > 100 else { continue }
-            // CoreGraphics: origin top-left of the main display. AppKit: bottom-left. Flip y.
-            windows.append((id, NSRect(x: cg.minX, y: mainHeight - cg.maxY, width: cg.width, height: cg.height)))
+            windows.append((id, appKitRect(cg, mainHeight: mainHeight)))
         }
         return visibleTopEdges(frontToBack: windows)
+    }
+
+    /// Current frame of one window, or nil if it's gone. Much cheaper than a full scan:
+    /// used ~60 times a second while a window he stands on may be dragged.
+    static func frame(of id: CGWindowID) -> NSRect? {
+        // This API wants an array of raw window numbers, not NSNumbers, so build it by hand.
+        var rawID = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let mainHeight = NSScreen.screens.first?.frame.height,
+              let ids = CFArrayCreate(kCFAllocatorDefault, &rawID, 1, nil),
+              let list = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]],
+              let info = list.first,
+              (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let cg = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+        return appKitRect(cg, mainHeight: mainHeight)
+    }
+
+    /// CoreGraphics: origin top-left of the main display. AppKit: bottom-left. Flip y.
+    private static func appKitRect(_ cg: CGRect, mainHeight: CGFloat) -> NSRect {
+        NSRect(x: cg.minX, y: mainHeight - cg.maxY, width: cg.width, height: cg.height)
     }
 
     /// Each window's top edge, minus the parts hidden behind windows in front of it.

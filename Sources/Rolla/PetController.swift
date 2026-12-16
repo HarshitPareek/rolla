@@ -21,6 +21,7 @@ final class PetController: NSObject {
     private let jumpApexAbove: CGFloat = 30        // arc peaks this far above the target edge
     private let jumpChancePerSecond = 0.15
     private let hopOffSpeed = CGVector(dx: 60, dy: 250)   // little hop when jumping down off an edge
+    private let rideTrackerFPS: Float = 60                // while a window he's on may be dragged
 
     // Cursor reactions. Distances are in points.
     private let lookRadius: CGFloat = 300      // idle: turn to face the cursor
@@ -51,7 +52,8 @@ final class PetController: NSObject {
     private var lastMouse = NSEvent.mouseLocation
 
     private var platforms: [Platform] = []      // from the last window scan
-    private var standingOn: Platform?           // nil = bottom of the screen
+    private var ride: (id: CGWindowID, frame: NSRect)?   // window he stands on + its last known frame
+    private var stopRideTracker: (() -> Void)?  // set while the fast tracker runs
     private var airborne = false
     private var velocity = CGVector.zero        // only used while airborne
     private var jumpTarget: NSPoint?            // where a planned jump should land (his centre x, edge y)
@@ -113,6 +115,9 @@ final class PetController: NSObject {
         guard settings.isVisible else { return }   // hidden: do nothing, saves CPU
         let dt = tickInterval
         if !dragging { move(dt) }
+        if stopRideTracker == nil, ride != nil, !airborne, !dragging, NSEvent.pressedMouseButtons != 0 {
+            startRideTracker()                     // a mouse button is down: maybe dragging his window
+        }
         if settings.isPaused { return }            // frozen: no walking, no new moods, no animation
         modeElapsed += dt
         if !dragging && !airborne {
@@ -133,22 +138,62 @@ final class PetController: NSObject {
         return screen?.visibleFrame ?? .zero
     }
 
-    /// Every ~0.5 s: re-read window positions. If the window he stands on moved, he moves with it.
+    /// Every ~0.5 s: re-read all window positions. If the window he stands on moved, he moves with it.
     @objc private func scanWindows() {
         guard settings.isVisible else { return }
-        let fresh = settings.walkOnWindows ? WindowScanner.scan() : []
-        if let old = standingOn, !airborne, !dragging,
-           let now = fresh.first(where: { $0.windowID == old.windowID }) {
-            let dx = now.windowFrame.minX - old.windowFrame.minX
-            let dy = now.windowFrame.maxY - old.windowFrame.maxY
-            if dx != 0 || dy != 0 {   // riding: follow the dragged window
-                var o = panel.frame.origin
-                o.x += dx
-                o.y += dy
-                panel.setFrameOrigin(o)
-            }
+        platforms = settings.walkOnWindows ? WindowScanner.scan() : []
+        if let r = ride, !airborne, !dragging,
+           let now = platforms.first(where: { $0.windowID == r.id }) {
+            followRide(to: now.windowFrame)
         }
-        platforms = fresh
+    }
+
+    /// Riding: move him by however much his window moved since we last looked.
+    /// Returns that amount.
+    @discardableResult
+    private func followRide(to now: NSRect) -> CGVector {
+        guard let r = ride else { return .zero }
+        ride = (r.id, now)
+        let delta = CGVector(dx: now.minX - r.frame.minX, dy: now.maxY - r.frame.maxY)
+        if delta != .zero {
+            var o = panel.frame.origin
+            o.x += delta.dx
+            o.y += delta.dy
+            panel.setFrameOrigin(o)
+        }
+        return delta
+    }
+
+    /// While a mouse button is held and he's on a window, follow that one window ~60 times a second,
+    /// in step with the display. Stops as soon as the button is released.
+    private func startRideTracker() {
+        if #available(macOS 14.0, *) {
+            let link = view.displayLink(target: self, selector: #selector(trackRide))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: rideTrackerFPS,
+                                                            preferred: rideTrackerFPS)
+            link.add(to: .main, forMode: .common)
+            stopRideTracker = { link.invalidate() }
+        } else {
+            let timer = Timer(timeInterval: 1 / Double(rideTrackerFPS), target: self,
+                              selector: #selector(trackRide), userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+            stopRideTracker = { timer.invalidate() }
+        }
+    }
+
+    @objc private func trackRide() {
+        guard settings.isVisible, NSEvent.pressedMouseButtons != 0, !dragging, !airborne,
+              let r = ride, let now = WindowScanner.frame(of: r.id) else {
+            stopRideTracker?()
+            stopRideTracker = nil
+            return
+        }
+        let delta = followRide(to: now)
+        if delta != .zero {
+            // Move that window's edges too, so his floor matches until the next full scan
+            // (otherwise he'd float above or sink into the window).
+            platforms = platforms.map { $0.windowID == r.id ? $0.offsetBy(dx: delta.dx, dy: delta.dy) : $0 }
+        }
     }
 
     /// His floor: the highest visible window edge under his centre that is at or below his feet;
@@ -173,7 +218,7 @@ final class PetController: NSObject {
             // In the air: gravity speeds him up as he falls. Runs even when paused,
             // so he never hangs in mid-air.
             airborne = true
-            standingOn = nil
+            ride = nil
             velocity.dy = max(velocity.dy - gravity * dt, -maxFallSpeed)
             o.x += velocity.dx * dt
             o.y += velocity.dy * dt
@@ -183,7 +228,7 @@ final class PetController: NSObject {
             }
         } else {
             o.y = floor.y
-            standingOn = floor.platform
+            standOn(floor.platform)
             if mode == .walk && !settings.isPaused { o.x = walk(from: o.x, on: floor.platform, dt) }
         }
 
@@ -214,10 +259,16 @@ final class PetController: NSObject {
         return next
     }
 
+    /// Remembers which window he's standing on (keeps the newest known frame if it's the same one).
+    private func standOn(_ platform: Platform?) {
+        guard let p = platform else { ride = nil; return }
+        if ride?.id != p.windowID { ride = (p.windowID, p.windowFrame) }
+    }
+
     private func landed(on platform: Platform?) {
         airborne = false
         velocity = .zero
-        standingOn = platform
+        standOn(platform)
         if mode == .jump { setMode(.walk, seconds: Double.random(in: 2...5)) }   // finished a jump
     }
 
@@ -258,7 +309,7 @@ final class PetController: NSObject {
         let flightTime = up / gravity + sqrt(2 * (apex - rise) / gravity)   // up to the peak, then down to the edge
         velocity = CGVector(dx: (target.x - panel.frame.midX) / flightTime, dy: up)
         airborne = true
-        standingOn = nil
+        ride = nil
         modeTimeLeft = .infinity                  // stays .jump until he lands
     }
 
