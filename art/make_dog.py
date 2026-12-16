@@ -7,7 +7,7 @@ floppy ears with folded tips; white neck and chest; black saddle that runs down 
 side; separate black rump patch; thin white sickle tail; white speckled legs.
 
 Output: ../Resources/frames/*.png (96x96, dog facing right), art/preview_sheet.png, art/preview.gif
-Run from anywhere:  python3 art/make_dog.py   (needs: pip3 install pillow)
+Run from the repo:  .venv/bin/python art/make_dog.py   (setup: see README, "Regenerating the art")
 """
 import math
 import os
@@ -95,6 +95,7 @@ NECK = [(30, 22), (33, 16), (36, 13), (40, 13), (40, 18), (38, 24), (36, 28), (3
 SKULL = (32, 6, 42, 16)
 MUZZLE = [(39, 9), (43, 10), (46, 12), (46, 15), (43, 17), (39, 17), (37, 14)]
 EAR = [(33, 7), (36, 6), (37, 9), (36, 15), (34, 17), (32, 15), (32, 10)]
+EAR_UP = [(33, 9), (36, 7), (34, 5), (30, 3), (26, 2), (25, 4), (28, 7)]   # falling: ear flapping up and back
 SADDLE = [(16, 17), (32, 17), (33, 21), (30, 26), (29, 34), (22, 34), (20, 28), (16, 23)]
 RUMP = [(8, 18), (14, 17), (14, 21), (12, 27), (8, 28)]
 
@@ -103,10 +104,11 @@ TAILS = {
     "high": [(11, 22), (9, 18), (9, 13), (11, 10), (13, 9)],
     "back": [(11, 22), (7, 20), (4, 17), (3, 13), (4, 10)],
     "low":  [(10, 24), (7, 25), (4, 28), (3, 32), (4, 35)],
+    "stream": [(11, 22), (8, 19), (6, 16), (4, 13), (3, 10)],   # falling: blown up and back
 }
 
 
-def side_head(p, dx=0, dy=0, eye="open", tongue=False):
+def side_head(p, dx=0, dy=0, eye="open", tongue=False, ears="down"):
     p.ell(SKULL, "B", dx, dy)
     p.poly(MUZZLE, "B", dx, dy)
     # white front of the muzzle and lower jaw (cheek and eye area stay black)
@@ -131,10 +133,15 @@ def side_head(p, dx=0, dy=0, eye="open", tongue=False):
     else:
         p.px(38 + dx, 10 + dy, "G")
         p.px(39 + dx, 10 + dy, "G")
-    # floppy ear with the tip folded forward
-    p.poly(EAR, "B", dx, dy)
-    p.px(36 + dx, 7 + dy, "H")
-    p.px(37 + dx, 8 + dy, "H")
+    if ears == "up":
+        p.poly(EAR_UP, "B", dx, dy)
+        for x, y in ((27, 3), (28, 3), (31, 4)):
+            p.px(x + dx, y + dy, "H")
+    else:
+        # floppy ear with the tip folded forward
+        p.poly(EAR, "B", dx, dy)
+        p.px(36 + dx, 7 + dy, "H")
+        p.px(37 + dx, 8 + dy, "H")
     if tongue:
         for x, y in ((43, 17), (44, 17), (43, 18), (44, 18), (44, 19)):
             p.px(x + dx, y + dy, "T")
@@ -172,14 +179,14 @@ def back_leg_pts(hx, foot_dx, lift):
     return [(hx, 26), (hx + 3 + foot_dx // 2, 33), (hx - 1 + foot_dx, 39 - lift // 2), (hx + foot_dx, fy)]
 
 
-def standing(legs, tail="up", bob=0, tongue=False):
+def standing(legs, tail="up", bob=0, tongue=False, ears="down", tilt=0):
     """legs = (back_far, back_near, front_far, front_near) as (foot_dx, lift)."""
     p = Pic()
     (bfx, bfl), (bnx, bnl), (ffx, ffl), (fnx, fnl) = legs
     side_leg(p, [(x, y + bob) for x, y in back_leg_pts(14, bfx, bfl)], far=True)
     side_leg(p, [(x, y + bob) for x, y in front_leg_pts(30, ffx, ffl)], far=True)
     side_body(p, dy=bob, tail=tail)
-    side_head(p, dy=bob, tongue=tongue)
+    side_head(p, dy=bob, tongue=tongue, ears=ears)
     # near hind leg: thick thigh, then thin lower leg
     bp = [(x, y + bob) for x, y in back_leg_pts(12, bnx, bnl)]
     p.line(bp[:2], "W", 5)
@@ -187,6 +194,10 @@ def standing(legs, tail="up", bob=0, tongue=False):
     fp = [(x, y + bob) for x, y in front_leg_pts(33, fnx, fnl)]
     side_leg(p, fp, far=False, speck_pts=[(fp[1][0] + 1, fp[1][1]), (fp[2][0], fp[2][1] - 3),
                                           (fp[1][0], fp[1][1] + 3)])
+    if tilt:
+        # nose-up tilt in degrees; done before finish() so the outline traces the tilted shape
+        p.img = p.img.rotate(tilt, resample=Image.NEAREST, center=(N / 2, 20))
+        p.d = ImageDraw.Draw(p.img)
     return p
 
 
@@ -290,7 +301,15 @@ def make_frames():
              lying("closed", 5, [(42, 8), (39, 16)]), lying("closed", 5, [(40, 12)])]
     happy = [front(0, tongue=True), front(-1, tongue=True),
              front(0, tongue=True, blink=True), front(1, tongue=True)]
-    return {"walk": walk, "idle": idle, "sleep": sleep, "happy": happy}
+    # Jumping onto / falling off windows. Same standing body, only the pose changes.
+    # (foot_dx, lift): lift raises a paw; with bob=+3 a lift of 3 keeps paws on the ground = bent legs.
+    jump = [
+        standing([(-2, 6), (-2, 6), (2, 6), (2, 6)], "back", 6),      # 0: crouch, ready to spring
+        standing([(-8, 3), (-7, 1), (7, 9), (8, 8)], "back", -3, tilt=5),   # 1: stretched out in the air, nose up
+    ]
+    # Falling: front legs reach forward and down for the landing, back legs angle backward.
+    fall = [standing([(-6, 1), (-5, 0), (5, 0), (6, 1)], "stream", -1, ears="up")]
+    return {"walk": walk, "idle": idle, "sleep": sleep, "happy": happy, "jump": jump, "fall": fall}
 
 
 def main():
@@ -303,9 +322,11 @@ def main():
             img.save(os.path.join(out, f"{name}_{i}.png"))
 
     cell = N * SCALE
-    sheet = Image.new("RGBA", (cell * 4, cell * 4), (236, 228, 214, 255))
-    for r, name in enumerate(["walk", "idle", "sleep", "happy"]):
-        for c, img in enumerate(images[name]):
+    rows = [images["walk"], images["idle"], images["sleep"], images["happy"],
+            images["jump"] + images["fall"]]
+    sheet = Image.new("RGBA", (cell * 4, cell * len(rows)), (236, 228, 214, 255))
+    for r, row in enumerate(rows):
+        for c, img in enumerate(row):
             sheet.alpha_composite(img, (c * cell, r * cell))
     sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST).save(
         os.path.join(here, "preview_sheet.png"))
