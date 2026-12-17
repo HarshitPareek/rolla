@@ -61,6 +61,7 @@ echo "==> Done: $APP"
 if [[ $RELEASE == 1 ]]; then
     ZIP="build/Rolla-$VERSION.zip"
     rm -f "$ZIP"
-    ditto -c -k --keepParent "$APP" "$ZIP"   # ditto keeps the code signature intact
+    # --norsrc --noextattr: leave out macOS file labels, which would show up as junk ._ files in the zip
+    ditto -c -k --norsrc --noextattr --keepParent "$APP" "$ZIP"
     echo "==> Release zip: $ZIP"
 fi
