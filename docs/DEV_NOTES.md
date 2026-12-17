@@ -1,5 +1,37 @@
 # Dev notes
 
+Personal notes for working on Rolla. The public project page is the [README](../README.md).
+
+## Building Rolla with Claude Code
+
+### One-time setup on your Mac
+1. Install Apple's developer tools (gives you Swift): `xcode-select --install`
+2. Install Claude Code if you haven't (see https://docs.claude.com → Claude Code).
+3. Optional, to regenerate the art: see "Regenerating the art" in the README.
+
+### Starting a session
+```
+cd ~/Developer/Rolla
+claude
+```
+`git` saves a snapshot after every step, so if something breaks you can go back.
+
+### First message (how this project started)
+> Read CLAUDE.md carefully, look at the files in Resources/frames and reference/,
+> then start **Milestone 1 only**. First tell me your plan in simple steps,
+> then do it. When it's done, tell me exactly how to test it and wait for my OK.
+
+### After each milestone
+- Test it yourself the way Claude Code tells you.
+- Something wrong? Describe what you SEE ("he floats above the dock", "the dog is blurry").
+- Happy? Say: "Looks good, commit it and start the next milestone."
+
+### Quick commands
+- Build: `./scripts/build_app.sh`
+- Run: `open build/Rolla.app`
+- Release build (no bark files, zipped): `./scripts/build_app.sh --release`
+- Install: drag `build/Rolla.app` into Applications
+
 ## Adding Rolla's real bark
 
 No code changes needed: the app picks up any bark file at build time.
